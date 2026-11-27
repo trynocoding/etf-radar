@@ -1,6 +1,11 @@
-name: 采集国家队 ETF 数据
+name: 采集国家队 ETF 数据并发布 GitHub Pages
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '.github/workflows/collect.yml'
   schedule:
     # GitHub Actions 定时为 UTC 且"尽力而为"：整点前后(尤其 :00/:00-:05)是全球 cron 高峰，
     # 排队任务可能被延迟甚至直接丢弃。故避开整点，选偏门分钟以提高实际触发率。
@@ -15,10 +20,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "采集模式：daily=每日增量；init=初始化/全量"
+        description: "运行模式：daily=每日增量；init=初始化/全量；publish=仅发布"
         type: choice
         default: daily
-        options: [daily, init]
+        options: [daily, init, publish]
       start:
         description: "init 模式的起始日 YYYY-MM-DD（留空用默认）"
         required: false
@@ -30,10 +35,13 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write   # 需要把生成的 JSON 提交回仓库
+  contents: read
 
 jobs:
   collect:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'publish'))
+    permissions:
+      contents: write   # 需要把生成的 JSON 提交回仓库
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -118,3 +126,31 @@ jobs:
             echo "无任何变化，跳过提交"
             git reset -q
           fi
+
+  deploy:
+    needs: collect
+    # 采集失败时仍发布已提交的状态和日志。
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 检出 main 上最新的已提交数据
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: 打包静态站点
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - name: 发布到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
